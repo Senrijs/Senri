@@ -69,10 +69,13 @@ const EN = {
     auth_realm: "realm can only contain printable ASCII characters",
     compress_encoding: "The encoding of compress() can only be gzip or deflate",
     compress_threshold: "The threshold of compress() must be a number of 0 or more",
-    chaos_options: "The options of chaos() are not valid. Rates are numbers from 0 to 1, latency.ms is milliseconds or [min, max], errors.status is from 400 to 599 (or an array of them), and seed is an integer",
+    chaos_options: "The options of chaos() are not valid. Rates are numbers from 0 to 1, latency.ms is milliseconds or [min, max], errors.status is from 400 to 599 (or an array of them), and seed is an integer. The fetch of createChaos() takes the same, plus fails, cuts (cuts.after is bytes) and match (a host name, a RegExp or a function) for rules in an array",
     chaos_production: "chaos() never runs in production. With NODE_ENV=production and enabled: true, the app stops at startup. Remove chaos() or set enabled: false",
     chaos_env_unreadable: "chaos() cannot read NODE_ENV, so it cannot check that this is not production, and stops. Run with --allow-env=NODE_ENV",
     chaos_throw: "chaos() threw this exception on purpose, to show what a bug in a handler looks like. Your code did not throw it",
+    chaos_fetch_fail: "The fetch from createChaos() failed this call on purpose, as when a database or an outside API cannot be reached. Nothing was sent",
+    chaos_fetch_cut: "The fetch from createChaos() cut off this response body on purpose, as when a connection drops partway",
+    chaos_fetch_header: "The X-Senri-Chaos header on this fetch cannot be read. Use latency=<ms>, status=<400-599>, fail, cut, cut=<bytes> or none, comma-separated",
     self_heal_options: 'The options of selfHeal() are not valid. window, cooldown and slow are positive durations (milliseconds, or a string such as "2s"), minRequests an integer of 1 or more, and threshold a number greater than 0, up to 1',
 };
 
@@ -142,10 +145,13 @@ const JA: Record<keyof typeof EN, string> = {
     auth_realm: "realm に使えるのは、ASCII の印字できる文字だけです",
     compress_encoding: "compress() の encoding に使えるのは gzip と deflate だけです",
     compress_threshold: "compress() の threshold は 0 以上の数で指定してください",
-    chaos_options: "chaos() の設定が正しくありません。割合は 0 から 1 の数、latency.ms はミリ秒か [最小, 最大]、errors.status は 400〜599(かその配列)、seed は整数で指定してください",
+    chaos_options: "chaos() の設定が正しくありません。割合は 0 から 1 の数、latency.ms はミリ秒か [最小, 最大]、errors.status は 400〜599(かその配列)、seed は整数で指定してください。createChaos() の fetch も同じで、ほかに fails、cuts(cuts.after はバイト数)、配列で規則を書くときの match(ホスト名・RegExp・関数)があります",
     chaos_production: "chaos() は本番では動きません。NODE_ENV=production で enabled: true のときは、起動時に止めます。chaos() を外すか、enabled: false にしてください",
     chaos_env_unreadable: "chaos() が NODE_ENV を読めないので、本番でないことを確かめられず、止めました。--allow-env=NODE_ENV を付けてください",
     chaos_throw: "この例外は、ハンドラーのバグがどう見えるかを試すために chaos() がわざと投げたものです。あなたのコードが投げたものではありません",
+    chaos_fetch_fail: "createChaos() の fetch が、DB や外の API につながらないときを試すために、この呼び出しをわざと失敗させました。何も送っていません",
+    chaos_fetch_cut: "createChaos() の fetch が、接続が途中で切れたときを試すために、この応答の本文をわざと途中で切りました",
+    chaos_fetch_header: "この fetch の X-Senri-Chaos ヘッダーを読めません。latency=<ミリ秒>、status=<400〜599>、fail、cut、cut=<バイト数>、none をカンマ区切りで書いてください",
     self_heal_options: 'selfHeal() の設定が正しくありません。window・cooldown・slow は正の時間(ミリ秒か "2s" のような文字列)、minRequests は 1 以上の整数、threshold は 0 より大きく 1 以下の数で指定してください',
 };
 

@@ -82,9 +82,10 @@ describe("パッケージ", () => {
 
     test('"@senrijs/senri/chaos" でカオスモードが使える', async () => {
         assert.match(import.meta.resolve("@senrijs/senri/chaos"), /\/dist\/src\/chaos\.js$/);
-        const { chaos } = await import("@senrijs/senri/chaos");
+        const { chaos, createChaos } = await import("@senrijs/senri/chaos");
 
         assert.equal(typeof chaos, "function");
+        assert.equal(typeof createChaos, "function");
     });
 
     test('"@senrijs/senri/self-heal" でセルフヒールが使える', async () => {
