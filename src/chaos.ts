@@ -1,6 +1,8 @@
 /**
  * Chaos mode for development: slows down some requests, answers some with an error status, and throws in some, on
- * purpose, so you can see how your app and its clients behave before it happens in production.
+ * purpose, so you can see how your app and its clients behave before it happens in production. With
+ * {@link createChaos}, it also makes a `fetch` that slows down and fails, to pass to the clients you want to break
+ * (`globalThis.fetch` is never replaced).
  *
  * @example
  * ```ts
@@ -19,136 +21,15 @@
  *
  * @module
  */
-// カオスモード。開発中に、わざと遅延・エラーの状態コード・例外を混ぜる
+// カオスモードの入口。開発中に、わざと遅延・エラーの状態コード・例外を混ぜる(createChaos() は fetch も壊す)
 // 本番では動かない: enabled: true がないと何もしない / NODE_ENV=production ならエラーで止める / 動くときは起動時に大きく警告する
-// 何をしたかは 1 リクエストにつき 1 行のログと、/_senri の玉ねぎタイムラインに出す
+// 何をしたかは 1 件につき 1 行のログと、/_senri の玉ねぎタイムラインに出す
+// 中身は src/chaos-core.ts(共有とリクエスト側)と src/chaos-fetch.ts(fetch 側。chaos() だけを使うアプリには入らない)
 import type { Middleware } from "./context.ts";
-import { senriError } from "./errors.ts";
-import { terminalLang, type Lang } from "./lang.ts";
-import { CHAOS_MESSAGES, type ChaosMessageKey } from "./chaos-messages.ts";
-import { addNote } from "./notes.ts";
-import { headerOf, markPlainSafe, methodOf, urlOf } from "./plain.ts";
-import { ProblemError } from "./problem.ts";
-import * as runtime from "./runtime.ts";
+import { normalize, passThrough, requestChaos, requestLines, seededRandom, say, start, warnAtStart, type ChaosOptions } from "./chaos-core.ts";
+import { chaosFetch, fetchLines, sayFetch, normalizeFetch, type CreateChaosOptions, type FetchChaos, type FetchChaosRule } from "./chaos-fetch.ts";
 
-/** Options for {@link chaos}. */
-export type ChaosOptions = {
-    // true と書いたときだけ動く(環境変数の "true" などの文字列では動かない)
-    /** Chaos runs only when this is `true`. Anything else (including the string `"true"`) leaves it off. */
-    enabled: boolean;
-    // 同じ種なら、同じ順番で届いたリクエストが同じように壊れる。省くと毎回ちがう種にして、起動時の警告に出す
-    /**
-     * The seed of the random choices. With the same seed, requests arriving in the same order are broken the same way.
-     * Without it, a random seed is used and printed at startup, so you can pass it to repeat a run.
-     */
-    seed?: number;
-    /** Delays `rate` (0 to 1) of the requests by `ms` milliseconds, or by a random time in `[min, max]`. */
-    latency?: { rate: number; ms: number | readonly [number, number] };
-    /** Answers `rate` (0 to 1) of the requests with `status` (400 to 599), or with one of the statuses at random. */
-    errors?: { rate: number; status: number | readonly number[] };
-    /** Throws an exception in `rate` (0 to 1) of the requests, as a bug in a handler would. */
-    throws?: { rate: number };
-    /** Where the lines about what chaos does go. Default `console.warn`. */
-    log?: (line: string) => void;
-};
-
-// setTimeout に渡せる最大
-const MAX_MS = 2 ** 31 - 1;
-
-// 1 件のリクエストに何をするか
-type Plan = { latency: number; status: number | null; threw: boolean };
-
-const say = (lang: Lang, key: ChaosMessageKey, params: Record<string, string | number> = {}) =>
-    CHAOS_MESSAGES[lang][key].replace(/\{(\w+)\}/g, (_, name: string) => String(params[name]));
-
-const isRate = (rate: unknown) => typeof rate === "number" && rate >= 0 && rate <= 1;
-const isMs = (ms: unknown): ms is number => typeof ms === "number" && Number.isInteger(ms) && ms >= 0 && ms <= MAX_MS;
-const isStatus = (status: unknown): status is number => typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599;
-
-const invalid = (what: string) => senriError("chaos_options", new TypeError(`chaos(): ${what}`));
-
-// オプションを確かめて、扱いやすい形にする
-function normalize(options: ChaosOptions) {
-    if (typeof options !== "object" || options === null) throw invalid("pass an options object, such as { enabled: true }");
-    const { latency, errors, throws, seed, log } = options;
-    if (latency !== undefined) {
-        if (!isRate(latency?.rate)) throw invalid("latency.rate must be a number from 0 to 1");
-        const ms = latency.ms;
-        const valid = isMs(ms) || (Array.isArray(ms) && ms.length === 2 && isMs(ms[0]) && isMs(ms[1]) && ms[0] <= ms[1]);
-        if (!valid) throw invalid("latency.ms must be milliseconds (an integer of 0 or more), or [min, max] with min <= max");
-    }
-    if (errors !== undefined) {
-        if (!isRate(errors?.rate)) throw invalid("errors.rate must be a number from 0 to 1");
-        const list = typeof errors.status === "number" ? [errors.status] : errors.status;
-        if (!Array.isArray(list) || list.length === 0 || !list.every(isStatus)) throw invalid("errors.status must be a status from 400 to 599, or a non-empty array of them");
-    }
-    if (throws !== undefined && !isRate(throws?.rate)) throw invalid("throws.rate must be a number from 0 to 1");
-    if (seed !== undefined && !(typeof seed === "number" && Number.isInteger(seed))) throw invalid("seed must be an integer");
-    if (log !== undefined && typeof log !== "function") throw invalid("log must be a function");
-
-    const range: readonly [number, number] = latency ? (typeof latency.ms === "number" ? [latency.ms, latency.ms] : [latency.ms[0], latency.ms[1]]) : [0, 0];
-    return {
-        latencyRate: latency?.rate ?? 0,
-        range,
-        errorRate: errors?.rate ?? 0,
-        statuses: errors ? (typeof errors.status === "number" ? [errors.status] : [...errors.status]) : [],
-        throwRate: throws?.rate ?? 0,
-    };
-}
-
-// 種から 0 以上 1 未満の数を順に作る(mulberry32)。Math.random と違って、同じ種なら同じ列になる
-function seededRandom(seed: number): () => number {
-    let a = seed >>> 0;
-    return () => {
-        a = (a + 0x6d2b79f5) >>> 0;
-        let t = a;
-        t = Math.imul(t ^ (t >>> 15), t | 1);
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-}
-
-// X-Senri-Chaos ヘッダーを読む。読めなければ、何が読めなかったかの文字列を返す
-// latency=2000 / status=503 / throw / none。カンマで並べられる(none はひとつだけで)
-function parseChaosHeader(value: string): Plan | string {
-    const plan: Plan = { latency: 0, status: null, threw: false };
-    const seen = new Set<string>();
-    const parts = value.split(",").map((part) => part.trim().toLowerCase());
-    for (const part of parts) {
-        const [key, arg, ...rest] = part.split("=").map((s) => s.trim());
-        if (!key || rest.length > 0) return `cannot read "${part}"`;
-        if (seen.has(key)) return `"${key}" is given twice`;
-        seen.add(key);
-        if (key === "none" || key === "throw") {
-            if (arg !== undefined) return `"${key}" takes no value`;
-            if (key === "throw") plan.threw = true;
-        } else if (key === "latency") {
-            const ms = arg !== undefined && /^\d+$/.test(arg) ? Number(arg) : NaN;
-            if (!isMs(ms)) return `latency must be milliseconds, such as latency=2000`;
-            plan.latency = ms;
-        } else if (key === "status") {
-            const status = arg !== undefined && /^\d+$/.test(arg) ? Number(arg) : NaN;
-            if (!isStatus(status)) return `status must be from 400 to 599, such as status=503`;
-            plan.status = status;
-        } else {
-            return `unknown "${key}" (use latency=<ms>, status=<400-599>, throw or none)`;
-        }
-    }
-    if (seen.has("none") && seen.size > 1) return `"none" cannot be combined with others`;
-    if (plan.threw && plan.status !== null) return `"throw" and "status" cannot be combined`;
-    return plan;
-}
-
-// ログに出すパス(届いたまま。クエリには秘密が入っていることがあるので出さない)
-function pathOf(url: string): string {
-    try {
-        return new URL(url).pathname;
-    } catch {
-        return url;
-    }
-}
-
-const percent = (rate: number) => `${Math.round(rate * 1000) / 10}%`;
+export type { ChaosOptions, CreateChaosOptions, FetchChaos, FetchChaosRule };
 
 /**
  * Middleware that breaks requests on purpose, for development: it delays some, answers some with an error status, and
@@ -196,62 +77,78 @@ const percent = (rate: number) => `${Math.round(rate * 1000) / 10}%`;
  */
 export function chaos(options: ChaosOptions): Middleware {
     const config = normalize(options);
-    if (options.enabled !== true) return markPlainSafe<Middleware>(function chaos(_c, next) {
-        return next();
-    });
+    if (options.enabled !== true) return passThrough();
+    const started = start(options);
+    warnAtStart(started, requestLines(started.lang, config), [`  ${say(started.lang, "header")}`]);
+    return requestChaos(config, started, seededRandom(started.seed));
+}
 
-    // 本番の守り。読めないときも、本番かもしれないので止める
-    if (!runtime.canReadEnv("NODE_ENV")) {
-        throw senriError("chaos_env_unreadable", "chaos(): NODE_ENV is not readable, so it cannot check that this is not production. Run with --allow-env=NODE_ENV");
-    }
-    if (runtime.env("NODE_ENV") === "production") {
-        throw senriError("chaos_production", "chaos(): enabled is true but NODE_ENV is production. Chaos never runs in production; remove it or set enabled: false");
-    }
+/** What {@link createChaos} returns. */
+export type Chaos = {
+    /** The same middleware as {@link chaos}, for `app.use()`. */
+    chaos: Middleware;
+    /** A `fetch` that breaks its calls as `fetch` in the options says. Pass it only to what you want to break. */
+    fetch: typeof fetch;
+};
 
-    const lang = terminalLang();
-    const log = options.log ?? ((line: string) => console.warn(line));
-    const seed = options.seed ?? Math.floor(Math.random() * 2 ** 32);
-    const random = seededRandom(seed);
+// fetch 用の乱数の種。リクエスト用と別の列にして、fetch の割合を変えてもリクエストの壊れ方の順番がずれないようにする
+const fetchSeed = (seed: number) => (Math.imul(seed ^ 0x9e3779b9, 0x85ebca6b) ^ 0xc2b2ae35) >>> 0;
 
-    // 起動時の警告(何をするかと、種)
-    const [min, max] = config.range;
-    const lines = [say(lang, "on")];
-    if (config.latencyRate > 0) lines.push(`  ${say(lang, "latency", { rate: percent(config.latencyRate), ms: min === max ? `${min} ms` : `${min}-${max} ms` })}`);
-    if (config.errorRate > 0) lines.push(`  ${say(lang, "errors", { rate: percent(config.errorRate), status: config.statuses.join(", ") })}`);
-    if (config.throwRate > 0) lines.push(`  ${say(lang, "throws", { rate: percent(config.throwRate) })}`);
-    lines.push(`  ${say(lang, "seed", { seed })}`, `  ${say(lang, "header")}`);
-    // Workers とブラウザでは NODE_ENV が読めない(devtools() と同じ見分け方)
-    if (runtime.isWorkers() || typeof (globalThis as { process?: unknown }).process === "undefined") lines.push(`  ${say(lang, "unknownEnv")}`);
-    for (const line of lines) log(`[senri] ${line}`);
-
-    // 毎回同じ数だけ引く(割合を 1 つ変えても、ほかの壊れ方の順番がずれないように。ヘッダーで決めたときも引く)
-    const draw = (): Plan => {
-        const [a, b, c, d, e] = [random(), random(), random(), random(), random()];
-        const latency = a < config.latencyRate ? min + Math.floor(b * (max - min + 1)) : 0;
-        const threw = e < config.throwRate;
-        const status = !threw && c < config.errorRate ? config.statuses[Math.floor(d * config.statuses.length)]! : null;
-        return { latency, status, threw };
+/**
+ * Like {@link chaos}, and also makes a `fetch` that breaks on purpose: for seeing how your app behaves when a database
+ * or an outside API is slow or down. **`globalThis.fetch` is never replaced**; pass the returned `fetch` only to the
+ * clients you want to break (replacing the global one would break other libraries too).
+ *
+ * The same guards as {@link chaos}: it does nothing unless `enabled` is `true`, throws at startup when `NODE_ENV` is
+ * `production` (or cannot be read), and prints one warning at startup for both the requests and `fetch`. The same seed
+ * breaks calls the same way again: requests and `fetch` calls use separate sequences of the seed, so changing a rate of
+ * `fetch` does not change how requests are broken.
+ *
+ * **What `fetch` does to a call** (`fetch` in the options, for every call or as rules matched by host):
+ * - `latency`: waits before sending it. An abort while waiting rejects with the abort reason, like `fetch`
+ * - `errors`: answers it with the status without sending it. The response has `X-Senri-Chaos: injected`
+ * - `fails`: rejects with a `TypeError` without sending it, as `fetch` does when it cannot connect
+ * - `cuts`: sends it, and makes the response body stream error with a `TypeError` partway
+ *
+ * Each broken call is logged in one line (`log`), with the method, the host and the path (not the query). The calls are
+ * not shown in the `/_senri` timeline, because the `fetch` does not know which request it is called in.
+ *
+ * **`X-Senri-Chaos` on a call** breaks that call exactly as it says, ignoring the rates: `latency=2000`, `status=503`,
+ * `fail`, `cut` or `cut=100` (bytes), or `none`, comma-separated. A header that cannot be read rejects with a
+ * `TypeError`. **The header is always removed before the call is sent, even when chaos is off,** so it never goes out.
+ *
+ * Throws a `TypeError` when an option is not valid (see {@link chaos}; `fetch` takes the same rates, and `cuts.after` is
+ * a number of bytes).
+ *
+ * @example
+ * ```ts
+ * import { createApp } from "@senrijs/senri";
+ * import { createChaos } from "@senrijs/senri/chaos";
+ *
+ * const { chaos, fetch: chaosFetch } = createChaos({
+ *     enabled: process.env.CHAOS === "1",
+ *     fetch: [
+ *         { match: "api.example.com", latency: { rate: 0.2, ms: [500, 3000] }, fails: { rate: 0.05 } },
+ *         { match: /\.internal$/, errors: { rate: 0.1, status: 503 }, cuts: { rate: 0.05 } },
+ *     ],
+ * });
+ * const app = createApp();
+ * app.use(chaos);
+ * const db = createClient({ fetch: chaosFetch });
+ *
+ * // In a test: break one call exactly
+ * await chaosFetch("https://api.example.com/users", { headers: { "X-Senri-Chaos": "status=503" } });
+ * ```
+ */
+export function createChaos(options: CreateChaosOptions): Chaos {
+    const config = normalize(options);
+    const rules = normalizeFetch(options);
+    if (options.enabled !== true) return { chaos: passThrough(), fetch: chaosFetch(rules, options, null, Math.random) };
+    const started = start(options);
+    const { lang } = started;
+    warnAtStart(started, [...requestLines(lang, config), ...fetchLines(lang, rules)], [`  ${say(lang, "header")}`, `  ${sayFetch(lang, "fetchHeader")}`]);
+    return {
+        chaos: requestChaos(config, started, seededRandom(started.seed)),
+        fetch: chaosFetch(rules, options, started, seededRandom(fetchSeed(started.seed))),
     };
-
-    return markPlainSafe<Middleware>(async function chaos(c, next) {
-        const drawn = draw();
-        const header = headerOf(c, "x-senri-chaos");
-        const plan = header === null ? drawn : parseChaosHeader(header);
-        if (typeof plan === "string") {
-            throw new ProblemError(400, { title: "Bad X-Senri-Chaos header", detail: `X-Senri-Chaos: ${plan}` });
-        }
-        if (plan.latency === 0 && plan.status === null && !plan.threw) return next();
-
-        const req = `${methodOf(c)} ${pathOf(urlOf(c))}`;
-        const key = plan.latency > 0 ? (plan.threw ? "delayedThrew" : plan.status !== null ? "delayedResponded" : "delayed") : plan.threw ? "threw" : "responded";
-        const params = { req, ms: plan.latency, status: plan.status ?? "" };
-        const text = (l: Lang) => say(l, key, params) + (header === null ? "" : say(l, "byHeader"));
-        log(`[senri] chaos: ${text(lang)}`);
-        addNote(c, { layer: "chaos", tag: { en: say("en", "tag"), ja: say("ja", "tag") }, text: { en: text("en"), ja: text("ja") } });
-
-        if (plan.latency > 0) await new Promise((resolve) => setTimeout(resolve, plan.latency));
-        if (plan.threw) throw senriError("chaos_throw", "chaos(): an exception thrown on purpose");
-        if (plan.status !== null) throw new ProblemError(plan.status, { detail: "Injected by chaos() on purpose" });
-        return next();
-    });
 }
