@@ -6,8 +6,8 @@ Senri is before 1.0. Security fixes are made for the latest minor version only.
 
 | Version | Supported |
 | --- | --- |
-| 0.3.x | ✅ |
-| < 0.3 | ❌ |
+| 0.5.x | ✅ |
+| < 0.5 | ❌ |
 
 Please upgrade to the latest version before reporting, if you can.
 
@@ -42,6 +42,7 @@ Please give us a reasonable time to release a fix before you disclose the proble
 In scope:
 
 - `@senrijs/senri` (npm and JSR), including all of its entry points
+- `@senrijs/cli`
 - `create-senri`
 
 Out of scope:
