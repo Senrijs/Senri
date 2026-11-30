@@ -194,6 +194,14 @@ function tooLarge(res: ServerResponse, close = true) {
     res.end("413 Content Too Large");
 }
 
+// アプリの既定の上限(createApp({ maxBodySize }))を超えたとき。本文はアプリの onError が作る(接続は閉じない)
+async function appTooLarge(core: AppCore, c: Context<any, any>, res: ServerResponse) {
+    // 応答をもう送り始めていたら、413 にはできないので切る
+    if (res.headersSent) return void res.destroy();
+    for (const name of res.getHeaderNames()) res.removeHeader(name);
+    await writeResponse(res, await core.tooLarge(c));
+}
+
 function writeFailure(res: ServerResponse, err: unknown) {
     // ここで投げ直すと unhandled rejection でプロセスごと落ちるので、必ず握る
     console.error(err);
@@ -446,12 +454,12 @@ async function serveLazily(core: AppCore, req: IncomingMessage, res: ServerRespo
         const answer = await respondLazily(core, c, resolved, method);
         // 上限を超えていたら、ハンドラーがエラーを握りつぶしていても 413 にする
         if (cap?.exceeded) return tooLarge(res);
-        if (appCap?.exceeded) return tooLarge(res, false);
+        if (appCap?.exceeded) return await appTooLarge(core, c, res);
         if (answer instanceof PlainResponse) writePlain(res, answer);
         else await writeResponse(res, c.finalize(answer));
     } catch (err) {
         if (cap?.exceeded) return tooLarge(res);
-        if (appCap?.exceeded) return tooLarge(res, false);
+        if (appCap?.exceeded) return await appTooLarge(core, c, res);
         // クライアントが途中で切っただけならエラーではない
         if (!res.destroyed || res.writableFinished) writeFailure(res, err);
     }

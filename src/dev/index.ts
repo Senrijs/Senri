@@ -25,7 +25,6 @@
 // NODE_ENV が development / test のときだけ、全部のリクエストに開発用の出力をする。それ以外(未設定を含む)は、
 // localhost へのリクエストのときだけ開発用の出力をする(それ以外は、そのリクエストだけ本番と同じに振る舞う)
 // Cloudflare Workers とブラウザ(process がない環境)では NODE_ENV が読めないので、いつも localhost のときだけ
-import { tooLargeResponse } from "../body-cap.ts";
 import { isLocalUrl } from "./local-url.ts";
 import type { AppCore, DevHooks, DevInstalled, Resolved } from "../app.ts";
 import { Context, type ExecutionContext } from "../context.ts";
@@ -293,7 +292,7 @@ function install(core: AppCore, scope: Scope, nodeEnv: string | undefined, fixed
             measure(c, origin, layers, innerName),
         );
         // 本文の上限を超えていたら、ハンドラーがエラーを握りつぶしていても 413 にする
-        const res = cap?.exceeded ? tooLargeResponse() : handled;
+        const res = cap?.exceeded ? await core.tooLarge(c) : handled;
         // ミドルウェアを全部通ったあとなので、ここなら「通った順番」が揃っている
         const page = await finishErrorPage(c, res, () => langOf(c));
         // 層ごとの時間を Server-Timing に載せる(ブラウザの開発者ツールで見られる)
@@ -323,7 +322,7 @@ function install(core: AppCore, scope: Scope, nodeEnv: string | undefined, fixed
             c.params = resolved.params;
         }
         return compose(core.layers(c, resolved), c, () => core.inner(c, resolved), (err) => core.fail(err, c)).then((res) =>
-            cap?.exceeded ? tooLargeResponse() : c.finalize(res),
+            cap?.exceeded ? core.tooLarge(c) : c.finalize(res),
         );
     }
 

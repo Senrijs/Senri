@@ -29,9 +29,6 @@ export function releaseBodyCap(c: object): void {
     if (cap) cap.max = Infinity;
 }
 
-// 上限を超えたときの応答(bodyLimit() の既定と同じ。文字列の本文なので、Content-Type はランタイムが text/plain にする)
-export const tooLargeResponse = (): Response => new Response("413 Content Too Large", { status: 413 });
-
 // Content-Length の値。なければ null。数でない値(ふつうはランタイムの HTTP パーサーがはじく)は NaN で、
 // 比べると false になるので、長さが分からないものとして扱われる
 export const declaredLength = (value: string | null | undefined): number | null => (value == null ? null : +value);

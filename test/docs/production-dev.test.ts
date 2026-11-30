@@ -20,6 +20,18 @@ claim("production/serve#bad-port", "PORT が数字でないときは、エラー
     await proc.exited;
     expect(out).toContain("The PORT environment variable must be a port number (0-65535): abc");
 }, 30_000);
+claim("production/serve#runtime-413", "serve() の maxRequestBodySize を超えた 413 は、Bun 自身が断る(本文は空。app.onError を通らない)", async () => {
+    const app = createApp();
+    app.onError((_, c) => c.text("from onError", 413));
+    app.post("/echo", async (_, c) => String((await c.req.text()).length));
+    const server = await serve(app, { port: 0, banner: false, maxRequestBodySize: 16 });
+    try {
+        const res = await fetch(`${server.url}/echo`, { method: "POST", body: "x".repeat(17) });
+        expect([res.status, await res.text()]).toEqual([413, ""]);
+    } finally {
+        await server.stop();
+    }
+});
 claim("production/serve#server", "server.url・server.port・server.stop()", async () => {
     const app = createApp();
     app.get("/", () => "x");

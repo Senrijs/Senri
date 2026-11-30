@@ -144,6 +144,37 @@ claim("typed-api/client#middleware-errors", "use のミドルウェアが投げ�
     expect([limited.status, limited.error]).toEqual([429, "429 Too Many Requests"]);
 });
 
+// ---------- Senri が返す 404 と 413(#162) ----------
+claim("typed-api/client#framework-errors", "404 と 413 は、ルートに書かなくても型に入る。本文は notFound と onError が作る", async () => {
+    const routes = defineRoutes({
+        "GET /users/:id": endpoint({ params: { id: "int" } }, ({ id }, c) => (id === 0 ? c.json({ message: "gone" }, 404) : { id })),
+        "POST /users": async (_, c) => {
+            await c.bodyBytes();
+            return c.json({ created: true }, 201);
+        },
+    });
+    const app = createApp();
+    app.routes(routes);
+    app.notFound((c) => c.text("no such route"));
+    app.onError((err, c) => c.text(`onError: ${(err as Error).message}`));
+    const api = client<typeof routes, { error: string; notFound: string }>("http://localhost", { fetch: (r) => app.fetch(r) });
+
+    // 404: { id: "int" } に合わないときは notFound の本文
+    const notInt = await api("GET /users/:id", { params: { id: "abc" } });
+    if (notInt.status !== 404) throw new Error("expected 404");
+    const typed404: string | { message: string } = notInt.error;
+    expect(typed404).toBe("no such route");
+    // ルートが宣言した 404 の本文も、同じ 404 の型に入る
+    const declared = await api("GET /users/:id", { params: { id: 0 } });
+    expect([declared.status, declared.error]).toEqual([404, { message: "gone" }]);
+
+    // 413: 本文を読みうるルートだけ。本文は onError が作る
+    const big = await api("POST /users", { body: "x".repeat(1024 * 1024 + 1) });
+    if (big.status !== 413) throw new Error("expected 413");
+    const typed413: string = big.error;
+    expect(typed413).toBe("onError: 413 Content Too Large");
+});
+
 // ---------- 結果を返す共通の関数(#144) ----------
 import type { Context } from "../../src/index.ts";
 claim("typed-api/client#shared-send", "失敗ごとに分けて c.json(body, status) を返すと、状態コードごとに本文が届く", async () => {

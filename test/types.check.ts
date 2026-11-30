@@ -537,10 +537,10 @@ async function statusTypes() {
     if (user.ok) {
         same<typeof user.data, { id: string; at: string }>(true);
     } else if (user.status === 404) {
-        // 書いた status は、error に型が付く
-        same<typeof user.error, { message: string }>(true);
+        // 404 は notFound ハンドラーの本文(N)でも返りうるので、client<Api, { notFound: N }> を書かないと unknown(#162)
+        same<typeof user.error, unknown>(true);
     } else {
-        // 書いていない status(onError・ミドルウェア・notFound)は unknown
+        // 書いていない status(onError・ミドルウェア)は unknown
         same<typeof user.error, unknown>(true);
     }
 
@@ -550,7 +550,7 @@ async function statusTypes() {
 
     const item = await statusApi("GET /s/items/:id", { params: { id: "1" } });
     if (item.ok) same<typeof item.data, { name: string }>(true);
-    else if (item.status === 404) same<typeof item.error, { message: string }>(true);
+    else if (item.status === 404) same<typeof item.error, unknown>(true);
 
     const plain = await statusApi("GET /s/plain");
     if (plain.ok) same<typeof plain.data, { ok: number }>(true);
@@ -559,6 +559,38 @@ async function statusTypes() {
     if (user.ok) same<typeof user.status, SuccessStatus>(true);
 }
 void statusTypes;
+
+// フレームワークが自分で返す 404 と 413(#162)。本文の型は、サーバーについて書いたもの(error = onError、notFound = notFound ハンドラー)
+type Problem = { type: string; title: string };
+const knownApi = client<typeof statusRoutes, { error: Problem; notFound: string }>("https://example.com");
+const onlyErrorApi = client<typeof statusRoutes, { error: Problem }>("https://example.com");
+async function frameworkStatuses() {
+    // 404: ルートが宣言した本文に、notFound ハンドラーの本文(N)と onError の本文(E)が加わる
+    const user = await knownApi("GET /s/users/:id", { params: { id: "1" } });
+    if (!user.ok && user.status === 404) same<typeof user.error, { message: string } | string | Problem>(true);
+    // 宣言のないルートでも 404 は N | E
+    const plain = await knownApi("GET /s/plain");
+    if (!plain.ok && plain.status === 404) same<typeof plain.error, string | Problem>(true);
+    // 413: 本文を読みうるルート(GET と HEAD 以外)だけ。本文は onError(E)
+    const created = await knownApi("POST /s/users");
+    if (!created.ok && created.status === 413) same<typeof created.error, Problem>(true);
+    // GET には 413 の型付きの枝がない(error は unknown)
+    if (!plain.ok && plain.status === 413) same<typeof plain.error, unknown>(true);
+    // notFound を書かなければ、404 は unknown(N が分からないので、型を付けると嘘になる)
+    const partial = await onlyErrorApi("GET /s/plain");
+    if (!partial.ok && partial.status === 404) same<typeof partial.error, unknown>(true);
+    // 書いていない status は今までどおり unknown
+    if (!created.ok && created.status === 500) same<typeof created.error, unknown>(true);
+    // 413 を書かなければ unknown
+    const bare = await statusApi("POST /s/users");
+    if (!bare.ok && bare.status === 413) same<typeof bare.error, unknown>(true);
+    // status を絞らなければ、error はどの枝の本文の和になる
+    if (!created.ok) {
+        const e: unknown = created.error;
+        void e;
+    }
+}
+void frameworkStatuses;
 
 // status を省いた c.json() / c.text() は、戻り値の型を書いても 200 のまま(実行時も 200。#144)
 {

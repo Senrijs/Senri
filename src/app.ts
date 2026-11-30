@@ -29,7 +29,7 @@ import {
 } from "./validate.ts";
 import { groupEntries, joinPath, type GroupEntry, type Router } from "./group.ts";
 import { checkUse, isEndpoint, type TableShape } from "./routes.ts";
-import { attachBodyCap, capBody, checkMaxBodySize, declaredLength, tooLargeResponse, type BodyCap } from "./body-cap.ts";
+import { attachBodyCap, capBody, checkMaxBodySize, declaredLength, type BodyCap } from "./body-cap.ts";
 import {
     defaultNotFound,
     defaultOnError,
@@ -305,6 +305,9 @@ export type AppCore = {
      * against it, and returns the per-request limit. The caller answers 413 if `exceeded` is set after the response.
      */
     capBody(c: Context<any, any>): BodyCap | undefined;
+    // 既定の上限を超えたときの 413 を、いまの onError を通して作る(ハンドラーが 413 を握りつぶしたとき、呼んだ側が使う)
+    /** The 413 response for a request over the default body limit, made through the current `onError` (like any other `HttpError`). */
+    tooLarge(c: Context<any, any>): Promise<Response>;
 };
 
 /** What {@link DevHooks.install} returns. Used by the core; app code does not normally use it. */
@@ -482,6 +485,9 @@ export function createApp<V extends object = Record<string, unknown>>(options: A
         return cap;
     }
 
+    // 既定の上限を超えたときの 413。ハンドラーが投げたときと同じく、onError を通す(本文は onError が作る)
+    const tooLarge = (c: Context<any, any>) => handleError(new HttpError(413, "413 Content Too Large"), c, onError, notFound);
+
     // ミドルウェアがないときに毎回配列を作らないよう、共有の空配列を返す(中身は変えない)
     const NO_LAYERS: Layer[] = [];
 
@@ -625,7 +631,7 @@ export function createApp<V extends object = Record<string, unknown>>(options: A
                 }
                 const fail = (err: unknown) => handleError(err, c, onError, notFound);
                 // 本文の上限を超えていたら、ハンドラーがエラーを握りつぶしていても 413 にする
-                const end = (res: Response) => (cap?.exceeded ? tooLargeResponse() : c.finalize(res));
+                const end = (res: Response) => (cap?.exceeded ? tooLarge(c) : c.finalize(res));
                 const layers = applicableMiddlewares(c, resolved);
                 if (layers.length > 0) return compose(layers, c, () => inner(c, resolved), fail).then(end);
                 // 近道: ミドルウェアがなければ compose を通さない。同期のハンドラーなら、待たずにそのまま返す
@@ -711,6 +717,7 @@ export function createApp<V extends object = Record<string, unknown>>(options: A
         defaultNotFound: () => notFound === defaultNotFound,
         maxBodySize,
         capBody: capRequest,
+        tooLarge,
     };
 
     // 開発モード: 中身を渡して、開発用の fetch と既定の onError / notFound を受け取る
