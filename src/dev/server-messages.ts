@@ -34,6 +34,8 @@ const en = {
     "schema.paramName": '{path}: params has "{name}", which is not a parameter of this path',
     "route.reserved": "{method} {path}: paths under /_senri are reserved for the dashboard in development mode",
     "response.mismatch": "{route}: the handler returned a value that does not match its response schema (the client and OpenAPI expect that shape)",
+    "warn.statusUntyped":
+        "{route}: {call}() was called without a status after c.status({status}). The response is {status}, but its type says 200, so a typed client reads the body as a success. Write {call}(body, {status}). Senri 1.0.0 is planned to make this an error.",
 };
 
 /** A key of the server's development messages. */
@@ -71,6 +73,8 @@ const ja: Record<ServerMessageKey, string> = {
     "schema.paramName": '{path}: params の "{name}" は、このパスのパラメーターではありません',
     "route.reserved": "{method} {path}: /_senri 以下は、開発モードではダッシュボード用に予約されています",
     "response.mismatch": "{route}: ハンドラーの戻り値が、response のスキーマに合いません(クライアントと OpenAPI は、スキーマの形だと思っています)",
+    "warn.statusUntyped":
+        "{route}: c.status({status}) のあとに、status を省いて {call}() を呼びました。応答は {status} ですが、型は 200 なので、型付きクライアントは本文を成功のデータとして読みます。{call}(body, {status}) と書いてください。Senri 1.0.0 では、この書き方はエラーになる予定です",
 };
 
 export const SERVER_MESSAGES: Record<Lang, Record<ServerMessageKey, string>> = { en, ja };

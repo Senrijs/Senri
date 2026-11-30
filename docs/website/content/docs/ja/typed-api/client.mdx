@@ -58,7 +58,7 @@ await api("POST /users", { body: { name: "a" } });   // 本文はスキーマの
 ハンドラーが `c.json(body, status)`・`c.text(body, status)` で status を書いて返すと、status ごとに型が分かれます。`endpoint({ responses: { 404: schema } })` に書いたスキーマも同じです。
 
 - 2xx(`c.json(body, 201)` など)は、成功の `data` に入ります
-- status を書かない `c.json(body)` は、200 として扱います。`c.status()` で決めた status は、型には残りません
+- status を書かない `c.json(body)` は、200 として扱います。`c.status()` で決めた status は、型には残りません。`c.status(404)` のあとに `c.json(body)` と書くと、型は 200 のまま、応答は 404 になるので、`c.json(body, 404)` と書いてください。開発モードでは、この書き方を警告します {/* verify: status-untyped */}
 - 下の「ミドルウェアの状態コード」に当たらない `onError`・`notFound` の応答は型に入らず、`error` は `unknown` です
 
 ## 結果を返す共通の関数

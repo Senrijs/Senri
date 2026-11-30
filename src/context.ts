@@ -543,6 +543,9 @@ export class Context<V extends object = any, out R extends RouteInfo = NoRoute> 
     /**
      * Sets the status for responses built from returned values, {@link Context.json}, {@link Context.text} and {@link Context.html}.
      * A `Response` returned directly and {@link Context.redirect} keep their own status.
+     *
+     * The status is not kept in the type: after `c.status(404)`, `c.json(body)` is typed as 200 but the response is 404.
+     * Write `c.json(body, 404)` there. Development mode warns about it.
      */
     status(code: number): this {
         this.#status = code;
