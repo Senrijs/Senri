@@ -123,6 +123,42 @@ describe("既定の上限(1 MiB)", () => {
     });
 });
 
+describe("既定の上限の 413 は、app.onError を通る", () => {
+    test("既定の onError なら、本文は今までと同じ文言", async () => {
+        const res = await post(readingApp(), "/text", "x".repeat(MIB + 1));
+        expect([res.status, await res.text()]).toEqual([413, "413 Content Too Large"]);
+    });
+
+    test("onError が本文を作る(Content-Length あり・なし・握りつぶしたとき)", async () => {
+        const app = readingApp();
+        app.onError((err, c) => c.json({ error: (err as Error).message }));
+        for (const [path, body] of [
+            ["/text", "x".repeat(MIB + 1)],
+            ["/text", chunked(MIB + 1)],
+            ["/swallow", chunked(MIB + 1)],
+        ] as const) {
+            const res = await post(app, path, body);
+            expect(res.status).toBe(413);
+            expect(res.headers.get("content-type")).toContain("application/json");
+            expect((await res.json()).error).toBe("413 Content Too Large");
+        }
+    });
+
+    test("onError が返した status ではなく、413 のまま(c.status を先に入れる)", async () => {
+        const app = readingApp();
+        app.onError(() => "too big");
+        const res = await post(app, "/swallow", chunked(MIB + 1));
+        expect([res.status, await res.text()]).toEqual([413, "too big"]);
+    });
+
+    test("開発モードでも、onError を通る", async () => {
+        const app = readingApp({ dev: devtools() });
+        app.onError((_, c) => c.text("custom", 413));
+        const res = await post(app, "/swallow", chunked(MIB + 1));
+        expect([res.status, await res.text()]).toEqual([413, "custom"]);
+    });
+});
+
 describe("c.req.body を自分でストリームとして読むとき", () => {
     // 読んだバイト数を返す。読み取りが失敗したら、そのエラーを投げる(→ 413)
     const streamApp = (withLimit: boolean) => {

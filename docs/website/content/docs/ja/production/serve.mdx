@@ -41,6 +41,7 @@ await server.stop(); // 処理中のリクエストを待ってから止める
 
 - 省略すると、どのランタイムでも上限なしです(Bun の `Bun.serve` の既定の 128 MiB も使いません)
 - Content-Length があれば読む前に断り、ない(チャンク転送)ときは読みながら数えます
+- 超えたときの本文は、`app.onError` が作るものではありません。Bun では Bun 自身が断るので、本文は空です(Bun の上限は、`serve()` に `maxRequestBodySize` を渡したときと、`Bun.serve` を直接使ったとき(既定 128 MiB)に効きます)。Node.js と Deno では、固定の文字列 `413 Content Too Large` です。型付きクライアントの `error` の型には入りません([Senri が返す 404 と 413](/docs/typed-api/client)) {/* verify: runtime-413 */}
 - 本文を読むときの上限は、アプリの `createApp({ maxBodySize })`(既定 1 MiB)とルートの `bodyLimit()` で決めます([本文の読み方と上限](/docs/request-response/body))
 
 ## オプション

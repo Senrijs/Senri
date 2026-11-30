@@ -39,6 +39,7 @@ The limit (in bytes) of bodies the whole server takes. Over it, the response is 
 
 - Without it, there is no limit on any runtime (it does not use the 128 MiB default of `Bun.serve` either)
 - With Content-Length, the request is refused before reading. Without it (chunked transfer), the body is counted as it is read
+- The body of the response over the limit is not made by `app.onError`. On Bun, Bun itself refuses the request, so the body is empty (Bun's limit applies when you pass `maxRequestBodySize` to `serve()`, and when you use `Bun.serve` directly, with its 128 MiB default). On Node.js and Deno, it is the fixed text `413 Content Too Large`. Neither is in the `error` type of the typed client ([404 and 413 from Senri](/en/docs/typed-api/client))
 - The limit for reading bodies is set by the app's `createApp({ maxBodySize })` (1 MiB by default) and a route's `bodyLimit()` ([Request bodies and limits](/en/docs/request-response/body))
 
 ## Options

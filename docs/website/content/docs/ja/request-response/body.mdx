@@ -95,6 +95,7 @@ app.post("/webhook", async (_, c) => {
 - Content-Length が上限より大きければ、中身を読まずに 413 にします。Content-Length のない本文(チャンク転送など)は、読みながら数えます
 - `c.req.body` をストリームとして読むときも、1 MiB を超えると 413 です
 - ハンドラーが読み取りのエラーを握りつぶしても、応答は 413 になります
+- 413 の本文は、ほかのエラーと同じく `app.onError` が作ります(既定の `onError` なら `413 Content Too Large`)。握りつぶされたときも同じです {/* verify: default-413-on-error */}
 
 ### ルートの上限を上げる
 

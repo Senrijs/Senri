@@ -93,6 +93,7 @@ Reading a body (`c.body()`, `c.bodyJson()`, `c.bodyBytes()`, `c.req.json()` and 
 - If Content-Length is over the limit, the request gets 413 without the body being read. A body without Content-Length (chunked transfer and so on) is counted as it is read
 - Reading `c.req.body` as a stream also gets 413 over 1 MiB
 - Even if the handler swallows the read error, the response is 413
+- The body of the 413 is made by `app.onError`, like any other error (`413 Content Too Large` with the default `onError`), also when the handler swallowed the error
 
 ### Raise the limit on a route
 

@@ -59,7 +59,7 @@ await api("POST /users", { body: { name: "a" } });   // 本文はスキーマの
 
 - 2xx(`c.json(body, 201)` など)は、成功の `data` に入ります
 - status を書かない `c.json(body)` は、200 として扱います。`c.status()` で決めた status は、型には残りません
-- 下の「ミドルウェアの状態コード」に当たらない `onError`・`notFound` の応答は型に入らず、`error` は `unknown` です
+- 下の「ミドルウェアの状態コード」と「Senri が返す 404 と 413」に当たらない応答は型に入らず、`error` は `unknown` です
 
 ## 結果を返す共通の関数
 
@@ -259,6 +259,52 @@ if (res.status === 401 || res.status === 429) {
 
 - 既定の `onError` なら `{ error: string }`、[`problemDetails()`](/docs/api/problem) なら `{ error: ProblemDetails }` です
 - この型は、サーバーについての、あなたの宣言です。クライアントは確かめません
+
+## Senri が返す 404 と 413
+
+ルートに何も書かなくても、Senri が自分で返す状態コードがあります。これらは、クライアントの型に自動で入ります。 {/* verify: framework-errors */}
+
+- **404**: どのルートでも起きます(ルートがないとき、`{ id: "int" }` に合わないとき、`c.notFound()` を呼んだとき)。本文は、サーバーの `app.notFound` のハンドラーが作ります。ハンドラーが `HttpError(404)` を投げたときは `app.onError` です。そのため、`error` の型は、クライアントの 2 つ目の型引数の `notFound` と `error` の和です
+- **413**: GET と HEAD 以外のルートで起きます(本文の既定の上限・`bodyLimit()`・`uploadLimit()`・`multipart()`)。本文は `app.onError` が作るので、`error` の型は `error` です
+
+```ts twoslash title="client.ts"
+// @filename: routes.ts
+import { defineRoutes } from "@senrijs/senri";
+export const routes = defineRoutes({
+    "GET /users/:id": ({ id }, c) => (id === "0" ? c.json({ message: "gone" }, 404) : { id }),
+    "POST /users": (_, c) => c.json({ created: true }, 201),
+});
+export type Api = typeof routes;
+// @filename: client.ts
+// ---cut---
+import { client } from "@senrijs/senri/client";
+import type { Api } from "./routes.ts";
+
+// サーバーは既定の onError と notFound(どちらもテキストを返す)
+const api = client<Api, { error: string; notFound: string }>("https://example.com");
+
+const res = await api("GET /users/:id", { params: { id: "1" } });
+if (res.status === 404) {
+    res.error;
+    //  ^?
+}
+
+const created = await api("POST /users");
+if (created.status === 413) {
+    created.error;
+    //  ^?
+}
+```
+
+- ルートが `c.json(body, 404)` のように 404 を宣言していれば、`error` は、その本文と `notFound` と `error` の和になります。同じ 404 でも、ルートが返したものか、ルートが見つからなかったものかは、型では分かれません
+- `notFound` と `error` を書かなければ、`error` は `unknown` です。0.5 までは、宣言した 404 の `error` に、その本文の型が付いていました。`notFound` のハンドラーの本文は表の型から分からないので、書かないと型を付けられません
+- `notFound` と `error` は、サーバーについての、あなたの宣言です。クライアントは確かめません
+
+次の 413 は、`app.onError` が作ったものではないので、`error` の型には入りません。
+
+- Bun 自身の上限の 413。本文は空で、クライアントは `Blob` として読みます。`Bun.serve` を直接使うとき(既定 128 MiB)と、Bun で `serve()` に `maxRequestBodySize` を渡したときに起きます
+- Node.js と Deno で `serve()` に `maxRequestBodySize` を渡したときの 413。本文は固定の文字列 `413 Content Too Large` です
+- `bodyLimit({ onError })` が返す本文
 
 ## サーバーを立てずに呼ぶ
 

@@ -57,6 +57,29 @@ const chunked = (size: number) => {
     });
 };
 
+describe("既定の上限の 413 は、app.onError を通る(Node)", () => {
+    test("近道でも app.fetch を通す道でも、onError の本文になる(握りつぶしても)", { timeout: 30_000 }, async () => {
+        const app = makeApp();
+        app.onError((err, c) => c.json({ error: (err as Error).message }, 413));
+        for (const target of [app, { fetch: app.fetch }]) {
+            const { url, close } = await listen(target as never);
+            try {
+                for (const [path, body] of [
+                    ["/text", "x".repeat(MIB + 1)],
+                    ["/text", chunked(MIB + 1)],
+                    ["/swallow", chunked(MIB + 1)],
+                ] as const) {
+                    const res = await fetch(`${url}${path}`, { method: "POST", body, duplex: "half" } as RequestInit);
+                    assert.equal(res.status, 413);
+                    assert.deepEqual(await res.json(), { error: "413 Content Too Large" });
+                }
+            } finally {
+                close();
+            }
+        }
+    });
+});
+
 describe("本文の既定の上限(Node)", () => {
     const app = makeApp();
     for (const [label, target] of [

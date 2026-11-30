@@ -19,7 +19,8 @@
 // - 呼び方は、表のキーと同じ "GET /users/:id"。Proxy を使わない
 // - 成功でなくても例外にしない(ネットワークのエラーと、本文が壊れていたときだけ例外)
 // - レスポンスの型は、成功の型(ハンドラーの戻り値)と、ルートが宣言した状態コード(c.json(body, 404)・responses・
-//   use のミドルウェアの errors・スキーマの 400)。onError が作る本文の型は、client<Api, { error: E }>() の E(既定は unknown)
+//   use のミドルウェアの errors・スキーマの 400)と、フレームワークが自分で返す 404・413(#162)。
+//   onError が作る本文の型は client<Api, { error: E }>() の E、notFound ハンドラーの本文の型は { notFound: N } の N(どちらも既定は unknown)
 // - クライアントの型は、JSON にしたあとの形(Date → string など)
 import type { ExtractParams, Simplify } from "./router.ts";
 import type { InferInput, StandardSchemaV1 } from "./validate.ts";
@@ -158,12 +159,32 @@ export type ClientErrors<A, K extends keyof A, E = unknown> =
  * for statuses the route declares (`c.json(body, 404)`, or `endpoint({ responses })`), `error` is typed by status;
  * for statuses its middleware declare (`Middleware<V, { errors: 401 }>`) and 400 on routes with schemas, `error` is
  * `E`, the body `app.onError` returns (`client<Api, { error: E }>()`, default `unknown`);
- * for any other status (`notFound`, undeclared errors), `error` is `unknown`.
+ * for 404, which every route can answer, `error` is also `N`, the body of `app.notFound` (`{ notFound: N }`, default
+ * `unknown`), or `E` if a handler throws `HttpError(404)`; so a 404 the route declares is typed as its body, `N` or `E`;
+ * for 413 on routes other than GET and HEAD, `error` is `E`;
+ * for any other status (undeclared errors), `error` is `unknown`.
  */
-export type ClientResultOf<A, K extends keyof A, E = unknown> =
+export type ClientResultOf<A, K extends keyof A, E = unknown, N = unknown> =
     | { ok: true; status: SuccessStatus; data: ClientData<A, K>; error: undefined; response: Response }
     | ClientErrors<A, K, E>
-    | ClientErrorResult<Exclude<ErrorStatus, StatusOf<ClientErrors<A, K, E>>>, unknown>;
+    | FrameworkErrors<K, E, N>
+    | ClientErrorResult<Exclude<ErrorStatus, StatusOf<ClientErrors<A, K, E> | FrameworkErrors<K, E, N>>>, unknown>;
+
+// フレームワークが自分で返す状態コード(ルートが宣言しなくても、どのルートでも起きる)
+// - 404: ルートがない・{ id: "int" } に合わない・c.notFound()。本文は app.notFound のハンドラー(N)。
+//   ハンドラーが HttpError(404) を投げたときは app.onError(E)。ルートが c.json(body, 404) と宣言していれば、その本文も(同じ 404 の別の枝)
+// - 413: 本文を読みうるルート(GET と HEAD 以外)。既定の上限(createApp({ maxBodySize }))・bodyLimit()・uploadLimit()・multipart() は
+//   HttpError(413) を投げるので、本文は app.onError(E)
+// 型に入れないもの(本文が Senri のものではない): Bun 自身の上限(空の本文)、serve() の maxRequestBodySize(固定の文言)、
+// bodyLimit({ onError }) が返す本文
+type ReadsBody<K> = K extends `${infer M} ${string}` ? (Uppercase<M> extends "GET" | "HEAD" ? false : true) : true;
+/**
+ * The results for statuses the framework itself answers, on routes that do not declare them: 404 on every route
+ * (`N`, the body of `app.notFound`, or `E`, the body of `app.onError`, if a handler throws `HttpError(404)`), and
+ * 413 on routes other than GET and HEAD (`E`: the default body limit, `bodyLimit()`, `uploadLimit()` and
+ * `multipart()` all go through `app.onError`).
+ */
+export type FrameworkErrors<K, E, N> = ClientErrorResult<404, N | E> | (ReadsBody<K> extends true ? ClientErrorResult<413, E> : never);
 
 /** The path of a route key (`"GET /users/:id"` → `"/users/:id"`). */
 export type PathOf<K> = K extends `${string} ${infer Path}` ? Path : never;
@@ -206,16 +227,28 @@ export type ClientResult<D> =
 // サーバーについて、表の型からは分からないこと(client の 2 つ目の型引数)
 /**
  * What the client is told about the server beyond the table's type (the second type argument of {@link client}).
- * - `error`: the body that the server's `app.onError` returns, for statuses declared by middleware and 400 from
- *   validation. Default `unknown`. With the default `onError`, it is a string (`"401 Unauthorized"`); with
- *   `problemDetails()` from `@senrijs/senri/problem`, a `ProblemDetails`. It is not checked: it is your statement about the server.
+ * - `error`: the body that the server's `app.onError` returns, for statuses declared by middleware, 400 from
+ *   validation, and 413 (the default body limit, `bodyLimit()`, `uploadLimit()` and `multipart()`). Default `unknown`.
+ *   With the default `onError`, it is a string (`"401 Unauthorized"`); with `problemDetails()` from
+ *   `@senrijs/senri/problem`, a `ProblemDetails`. It is not checked: it is your statement about the server.
+ * - `notFound`: the body that the server's `app.notFound` handler returns, for 404 (no route, a path parameter that
+ *   is not an integer, `c.notFound()`). Default `unknown`. With the default handler, it is a string (`"404 Not Found"`);
+ *   with `problemDetails()`, a `ProblemDetails`. Also not checked.
+ *
+ * Some 413 responses do not come from `app.onError`, so their body is not `error`:
+ * - Bun's own limit answers with an empty body (read as a `Blob`). It applies to `Bun.serve` used directly (128 MiB by
+ *   default) and to `serve()` on Bun with `maxRequestBodySize`.
+ * - `serve()` with `maxRequestBodySize` on Node.js and Deno answers with the fixed text `413 Content Too Large`.
+ * - `bodyLimit({ onError })` answers with what its `onError` returns.
  */
-export type ServerInfo = { error?: unknown };
+export type ServerInfo = { error?: unknown; notFound?: unknown };
 /** The `error` of a {@link ServerInfo}, or `unknown`. */
 export type ErrorBodyOf<O> = O extends { error: infer E } ? E : unknown;
+/** The `notFound` of a {@link ServerInfo}, or `unknown`. */
+export type NotFoundBodyOf<O> = O extends { notFound: infer N } ? N : unknown;
 
 /** A typed client for the table `A`: call it with a route key such as `"GET /users/:id"`. `O` is the {@link ServerInfo}. */
-export type Client<A, O extends ServerInfo = {}> = <K extends keyof A & string>(route: K, ...args: InputArgs<A, K>) => Promise<ClientResultOf<A, K, ErrorBodyOf<O>>>;
+export type Client<A, O extends ServerInfo = {}> = <K extends keyof A & string>(route: K, ...args: InputArgs<A, K>) => Promise<ClientResultOf<A, K, ErrorBodyOf<O>, NotFoundBodyOf<O>>>;
 
 /** Options for {@link client}. */
 export type ClientOptions = {
@@ -303,8 +336,10 @@ async function readBody(res: Response, method: string): Promise<unknown> {
  * - `error` is typed by status for statuses the route declares: `c.json(body, 404)`, `endpoint({ responses })`, the
  *   `errors` of the middleware in its `use` (`Middleware<V, { errors: 401 }>`, including the built-in `rateLimit()`
  *   and the like), and 400 on routes with schemas. For the last two, the body comes from the server's `app.onError`:
- *   give its type as `client<Api, { error: E }>()` (default `unknown`). Other responses (`notFound`, undeclared
- *   errors) are in `error` as `unknown`.
+ *   give its type as `client<Api, { error: E }>()` (default `unknown`).
+ * - The statuses the framework answers by itself are typed on every route that can have them: 404 (the body of the
+ *   server's `app.notFound`, `{ notFound: N }`, or `E`) and 413 on routes other than GET and HEAD (`E`). Other
+ *   responses (undeclared errors) are in `error` as `unknown`. See {@link ServerInfo} for the 413 bodies that are not `E`.
  *
  * @param baseUrl The server's URL, such as `"https://example.com"` or `"https://example.com/api"`.
  *

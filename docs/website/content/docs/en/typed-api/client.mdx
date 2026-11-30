@@ -59,7 +59,7 @@ When a handler returns `c.json(body, status)` or `c.text(body, status)` with a s
 
 - 2xx (such as `c.json(body, 201)`) goes into the successful `data`
 - `c.json(body)` without a status counts as 200. A status set with `c.status()` is not kept in the type
-- Responses from `onError` and `notFound` that are not covered by "Middleware statuses" below are not in the type: their `error` is `unknown`
+- Responses that are not covered by "Middleware statuses" and "404 and 413 from Senri" below are not in the type: their `error` is `unknown`
 
 ## A shared function that sends results
 
@@ -257,6 +257,31 @@ if (res.status === 401 || res.status === 429) {
 
 - With the default `onError`, it is `{ error: string }`; with [`problemDetails()`](/en/docs/api/problem), `{ error: ProblemDetails }`
 - This type is your statement about the server. The client does not check it
+
+## 404 and 413 from Senri
+
+Some statuses are answered by Senri itself, whatever the route says. They are added to the client's type automatically.
+
+- **404**: any route can answer it (no route matches, a path parameter does not match `{ id: "int" }`, or `c.notFound()` is called). The body is made by the server's `app.notFound` handler, or by `app.onError` if a handler throws `HttpError(404)`. So the type of `error` is the union of `notFound` and `error` in the client's second type argument
+- **413**: routes other than GET and HEAD can answer it (the default body limit, `bodyLimit()`, `uploadLimit()` and `multipart()`). The body is made by `app.onError`, so the type of `error` is `error`
+
+```ts
+import { client } from "@senrijs/senri/client";
+import type { Api } from "./routes.ts";
+
+// The server uses the default onError and notFound (both answer with text)
+const api = client<Api, { error: string; notFound: string }>("https://example.com");
+```
+
+- If a route declares 404, as in `c.json(body, 404)`, `error` is the union of that body, `notFound` and `error`. The type does not tell a 404 the route returned from one for a route that was not found
+- Without `notFound` and `error`, `error` is `unknown`. Up to 0.5, `error` of a declared 404 had the type of that body. The body of the `notFound` handler cannot be known from the table's type, so it cannot be typed unless you write it
+- `notFound` and `error` are your statement about the server. The client does not check them
+
+These 413 responses are not made by `app.onError`, so they are not in the type of `error`:
+
+- Bun's own limit. The body is empty, and the client reads it as a `Blob`. It happens with `Bun.serve` used directly (128 MiB by default), and with `maxRequestBodySize` passed to `serve()` on Bun
+- `maxRequestBodySize` passed to `serve()` on Node.js and Deno. The body is the fixed text `413 Content Too Large`
+- The body that `bodyLimit({ onError })` returns
 
 ## Call without a server
 

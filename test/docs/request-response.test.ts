@@ -169,6 +169,21 @@ import { claim, ipInfo, quiet, req } from "./claim.ts";
         expect((await post("x".repeat(1024 * 1024), "text/plain")).status).toBe(200);
         expect((await post("x".repeat(1024 * 1024 + 1), "text/plain")).status).toBe(413);
     });
+    claim("request-response/body#default-413-on-error", "既定の上限の 413 の本文は、app.onError が作る(握りつぶされたときも)", async () => {
+        const a = createApp();
+        a.post("/t", async (_, c) => String((await c.req.text()).length));
+        a.post("/swallow", async (_, c) => {
+            await c.req.text().catch(() => {});
+            return "swallowed";
+        });
+        const big = () => new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new Uint8Array(1024 * 1024 + 1)), c.close()) });
+        const text = async (res: Response) => [res.status, await res.text()];
+        expect(await text(await req(a, "POST", "/t", { body: "x".repeat(1024 * 1024 + 1) }))).toEqual([413, "413 Content Too Large"]);
+        a.onError((err, c) => c.json({ error: (err as Error).message }));
+        expect(await text(await req(a, "POST", "/t", { body: "x".repeat(1024 * 1024 + 1) }))).toEqual([413, '{"error":"413 Content Too Large"}']);
+        const swallowed = await req(a, "POST", "/swallow", { body: big(), duplex: "half" } as RequestInit);
+        expect(await text(swallowed)).toEqual([413, '{"error":"413 Content Too Large"}']);
+    });
     claim("request-response/body#body-limit-replaces", "bodyLimit() は既定を置き換える", async () => {
         const a = createApp();
         a.use("/import", bodyLimit({ maxSize: 2 * 1024 * 1024 }));
