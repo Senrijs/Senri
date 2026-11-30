@@ -399,7 +399,7 @@ else if (res.status === 404) res.error;     // { message: string }
 else res.error;                             // unknown(書いていない status)
 ```
 
-- 2xx(`c.json(body, 201)` など)は成功の `data` に入ります。status を書かない `c.json(body)` は 200 として扱います(`c.status()` で決めた status は、型には残りません)
+- 2xx(`c.json(body, 201)` など)は成功の `data` に入ります。status を書かない `c.json(body)` は 200 として扱います(`c.status()` で決めた status は、型には残りません。`c.status(404)` のあとは `c.json(body, 404)` と書いてください。開発モードでは警告します)
 - `c.json()` / `c.text()` の戻り値は `TypedResponse` という `Response` の型です。実行時はふつうの `Response` で、そのまま `Response` として使えます
 - `fetch` を差し替えられます。`client<Api>("http://localhost", { fetch: (req) => app.fetch(req) })` とすれば、サーバーを立てずに呼べます
 

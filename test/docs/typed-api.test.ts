@@ -1,7 +1,8 @@
 // ドキュメントの「型付きの API」の章に書いた動き
-import { expect } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { z } from "zod";
 import { createApp, defineRoutes, endpoint, mergeRoutes } from "../../src/index.ts";
+import { devtools } from "../../src/dev/index.ts";
 import { client } from "../../src/client.ts";
 import { request, testClient } from "../../src/testing.ts";
 import { openAPI } from "../../src/openapi.ts";
@@ -173,4 +174,21 @@ claim("typed-api/client#shared-send", "失敗ごとに分けて c.json(body, sta
     expect([missing.status, missing.error]).toEqual([404, { error: "not_found" }]);
     const conflict = await api("GET /users/:id", { params: { id: "2" } });
     expect([conflict.status, conflict.error]).toEqual([409, { error: "conflict", id: "1" }]);
+});
+
+// ---------- typed-api/client(c.status() のあとの c.json()) ----------
+claim("typed-api/client#status-untyped", "c.status(404) のあとに status を省いた c.json() を返すと、応答は 404 のまま、開発モードで警告する", async () => {
+    const app = createApp({ dev: devtools({ lang: "en" }) });
+    app.get("/a", (_, c) => {
+        c.status(404);
+        return c.json({ message: "not found" });
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+        const res = await req(app, "GET", "/a");
+        expect(res.status).toBe(404);
+        expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toContain("Write c.json(body, 404)");
+    } finally {
+        warn.mockRestore();
+    }
 });

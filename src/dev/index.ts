@@ -37,6 +37,7 @@ import { isLang, requestLang, terminalLang, type Lang } from "../lang.ts";
 import { appendVary, editable } from "../middleware/response.ts";
 import { ValidationError } from "../validate.ts";
 import { createDashboard } from "./dashboard/index.ts";
+import { DevContext } from "./dev-context.ts";
 import { registerDashboard } from "./registry.ts";
 import { explain } from "./explain.ts";
 import { devNotFound } from "./not-found.ts";
@@ -242,6 +243,29 @@ function install(core: AppCore, scope: Scope, nodeEnv: string | undefined, fixed
         }
     };
 
+    // c.status() で 200 以外にしたあと、ルートのハンドラーが status を省いた c.json() / c.text() を呼んだら、直し方を知らせる
+    // (型は 200、実行時は c.status() の status になる。#179)。onError・notFound・ミドルウェアは、型がクライアントに届かないので見ない
+    // 同じルート・同じ呼び方・同じ status の警告は、アプリごとに1回だけ
+    const warnedStatus = new Set<string>();
+    const watchStatus = (c: DevContext, resolved: Resolved): Response | Promise<Response> => {
+        if (resolved.kind !== "route") return core.inner(c, resolved);
+        const before = c.untypedCount;
+        const check = (res: Response): Response => {
+            if (c.untypedCount > before && c.untyped) {
+                const route = `${resolved.route.method} ${resolved.route.path}`;
+                const { call, status } = c.untyped;
+                const key = `${route} ${call} ${status}`;
+                if (!warnedStatus.has(key)) {
+                    warnedStatus.add(key);
+                    console.warn(`[senri] ${serverMessage(terminal, "warn.statusUntyped", { route, call, status })}`);
+                }
+            }
+            return res;
+        };
+        const res = core.inner(c, resolved);
+        return res instanceof Promise ? res.then(check) : check(res);
+    };
+
     // ダッシュボード。Cloudflare Workers では作らない(接続元が分からず localhost 制限で開けないうえ、
     // リクエストごとに別の isolate で動くことがあり、記録が残らない)。/_senri はふつうの 404 になる
     const dashboard = runtime.isWorkers()
@@ -259,7 +283,7 @@ function install(core: AppCore, scope: Scope, nodeEnv: string | undefined, fixed
         // 計測の基準になるリクエストの開始時刻
         const origin = performance.now();
         const time = Date.now();
-        const c = new Context(req, info, ctx);
+        const c = new DevContext(req, info, ctx);
         if (scope !== "all" && !isLocalRequest(req, info, scope)) {
             warnOnce(req);
             return quietFetch(c);
@@ -288,7 +312,7 @@ function install(core: AppCore, scope: Scope, nodeEnv: string | undefined, fixed
         const handled = await compose(
             layers,
             c,
-            () => core.inner(c, resolved),
+            () => watchStatus(c, resolved),
             (err) => core.fail(err, c),
             measure(c, origin, layers, innerName),
         );
