@@ -1,0 +1,75 @@
+---
+title: "Self-healing"
+description: "Pause only the routes that keep failing, and resume them by themselves, with @senrijs/senri/self-heal"
+---
+
+Pauses the routes that keep failing for a while. The other routes keep working. After a while, it lets one request through, and resumes the route if it succeeds (a circuit breaker).
+
+```ts twoslash
+import { createApp } from "@senrijs/senri";
+import { selfHeal } from "@senrijs/senri/self-heal";
+
+const app = createApp();
+app.use(selfHeal());                              // every route, with the defaults
+app.use("/api/search", selfHeal({ slow: "2s" })); // slow responses count as failures too
+```
+
+It works only when you add it. Without it, nothing changes.
+
+## How it works
+
+1. **Counting.** It counts the results of requests per route, for the last `window` (30 seconds)
+2. **Pausing.** When at least `minRequests` (10) requests were counted in `window` and at least half of them (`threshold`) failed, the route is paused. It is a share, not a count, so a busy route is not paused by a few failures
+3. **While paused.** It throws a `ProblemError(503)` with `Retry-After`. The body comes from `app.onError`, so it is Problem Details if you use `problemDetails()`
+4. **Resuming.** After `cooldown` (10 seconds), one request is let through. If it succeeds, the route is resumed; if it fails, the route stays paused for another `cooldown`. If that request does not finish within `cooldown`, the next one is let through instead
+
+### What is counted
+
+- Per route pattern (`GET /users/:id`). If only `/users/7` keeps failing, `/users/:id` is paused as a whole. `HEAD` counts with `GET`
+- Requests that match no route (404, 405) are not counted
+- A failure is a 5xx response, including a 503 your handler returns and an exception that `onError` turned into 500. The 503 that `selfHeal()` itself returns is never counted
+- With `slow`, responses slower than that also count as failures. Without it, speed is not looked at
+
+With two `selfHeal()` on the same request, the inner one (registered later, or in the route's `use`) counts the request, and the outer one does not.
+
+## What you can see
+
+- One line each time a route is paused, probed or resumed (set where it goes with `log`; the default is `console.warn`)
+- The state of each route in the routes tab of the `/_senri` dashboard
+- `senri_self_heal_*` metrics are added to [`metricsHandler()`](/en/docs/production/metrics)
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `senri_self_heal_state` | gauge | 0: running, 1: paused, 2: letting one request through |
+| `senri_self_heal_transitions_total` | counter | Times the route entered that state (`to` label) |
+| `senri_self_heal_rejected_total` | counter | Requests answered with 503 while the route was paused |
+
+## Types
+
+`selfHeal()` declares `errors: 503`. Put it in a route's `use` (`endpoint({ use: [selfHeal()] }, ...)` or `defineRoutes`), and a typed client gets a typed 503.
+
+```ts twoslash
+import { defineRoutes, endpoint } from "@senrijs/senri";
+import { selfHeal } from "@senrijs/senri/self-heal";
+
+export const api = defineRoutes({
+    "GET /api/search": endpoint({ use: [selfHeal({ slow: "2s" })] }, () => ({ hits: [] as string[] })),
+});
+```
+
+## What it cannot do
+
+- The state lives in the process. With three instances, each one pauses on its own
+- On Cloudflare Workers, instances are replaced often, so it has almost no effect. It warns at startup there
+- Failures are known when the response is ready. An error while a streamed body is being sent is not counted
+- It is not connected to `/readyz` (`health()`). A paused route does not mark the instance as not ready (otherwise a load balancer or Kubernetes would take the whole instance out)
+
+## Options
+
+<AutoTypeTable path="../../src/self-heal.ts" name="SelfHealOptions" />
+
+`Duration` is milliseconds as a number, or a string such as `"500ms"`, `"2s"` or `"1m"`. A value that is not positive or cannot be read throws a `TypeError`.
+
+## Trying it
+
+You can decide how to break things in [Chaos mode](/en/docs/dev/chaos). Send requests with `X-Senri-Chaos: status=503` one after another, and the route is paused; stop, and it resumes after a while. A working demo is in [`examples/bun/self-heal.ts`](https://github.com/Senrijs/Senri/blob/main/examples/bun/self-heal.ts).

@@ -1,0 +1,75 @@
+---
+title: "セルフヒール"
+description: "@senrijs/senri/self-heal で、失敗が続いたルートだけを一時的に止めて、自動で戻す"
+---
+
+失敗が続いているルートだけを、しばらく止めます。ほかのルートは動き続けます。しばらくたつと、1 件だけ通してみて、成功したら戻します(サーキットブレーカーです)。
+
+```ts twoslash
+import { createApp } from "@senrijs/senri";
+import { selfHeal } from "@senrijs/senri/self-heal";
+
+const app = createApp();
+app.use(selfHeal());                              // すべてのルートを、既定の値で見る
+app.use("/api/search", selfHeal({ slow: "2s" })); // 遅いものも失敗に数える
+```
+
+足したときだけ動きます。足さなければ、何も変わりません。
+
+## どう動くか
+
+1. **数える。** リクエストの結果を、ルートごとに、直近の `window`(30 秒)の分だけ数えます
+2. **止める。** `window` の中で `minRequests`(10 件)以上を数えていて、その半分(`threshold`)以上が失敗なら、そのルートを止めます。件数ではなく割合なので、よく使われるルートが、数件の失敗で止まることはありません {/* verify: pause */}
+3. **止めている間。** `ProblemError(503)` を投げて、`Retry-After` を付けます。本文は `app.onError` が作るので、`problemDetails()` を使っていれば Problem Details になります {/* verify: retry-after */}
+4. **戻す。** `cooldown`(10 秒)たったら、1 件だけ通します。成功したら戻し、失敗したら、もう `cooldown` 止めます。その 1 件が `cooldown` のうちに終わらなければ、次の 1 件を通します {/* verify: resume */}
+
+### 数え方
+
+- ルートごとに、パターン(`GET /users/:id`)で数えます。`/users/7` だけが失敗し続けても、`/users/:id` 全体が止まります。`HEAD` は `GET` と一緒に数えます
+- ルートに当たらなかったリクエスト(404・405)は数えません
+- 失敗は、5xx の応答です。ハンドラーが返した 503 や、`onError` が 500 にした例外も入ります。`selfHeal()` が自分で返す 503 は数えません
+- `slow` を渡すと、それより遅い応答も失敗に数えます。省くと、遅さは見ません
+
+`selfHeal()` が 2 つ重なったリクエストでは、内側(あとに登録した方、またはルートの `use`)が数えて、外側は数えません。
+
+## 何が見えるか
+
+- ルートを止めたとき・1 件通すとき・戻したときに、1 行を出します(`log` で出し先を変えられます。既定は `console.warn`)
+- `/_senri` ダッシュボードのルートのタブに、ルートごとの状態が出ます
+- [`metricsHandler()`](/docs/production/metrics) に、`senri_self_heal_*` のメトリクスが足されます
+
+| メトリクス | 種類 | 意味 |
+| --- | --- | --- |
+| `senri_self_heal_state` | gauge | 0: 動いている、1: 止めている、2: 1 件だけ通している |
+| `senri_self_heal_transitions_total` | counter | その状態に変わった回数(`to` ラベル) |
+| `senri_self_heal_rejected_total` | counter | 止めている間に 503 で返した数 |
+
+## 型
+
+`selfHeal()` は `errors: 503` を宣言しています。ルートの `use` に入れる(`endpoint({ use: [selfHeal()] }, ...)` や `defineRoutes`)と、型付きクライアントで 503 に型が付きます。
+
+```ts twoslash
+import { defineRoutes, endpoint } from "@senrijs/senri";
+import { selfHeal } from "@senrijs/senri/self-heal";
+
+export const api = defineRoutes({
+    "GET /api/search": endpoint({ use: [selfHeal({ slow: "2s" })] }, () => ({ hits: [] as string[] })),
+});
+```
+
+## できないこと
+
+- 状態はプロセスの中だけです。3 台で動かせば、それぞれが自分で止めます
+- Cloudflare Workers では、インスタンスがよく入れ替わるので、ほとんど効きません。起動時に警告します
+- 失敗は、応答ができた時点で分かるものです。ストリームの本文を送っている途中のエラーは数えません
+- `/readyz`(`health()`)とはつながっていません。ルートが止まっても、インスタンスは ready のままです(つなぐと、ロードバランサーや Kubernetes がインスタンスごと外してしまうからです)
+
+## オプション
+
+<AutoTypeTable path="../../src/self-heal.ts" name="SelfHealOptions" />
+
+`Duration` は、ミリ秒の数か、`"500ms"`・`"2s"`・`"1m"` のような文字列です。正でない値や読めない値は `TypeError` です。
+
+## 試す
+
+壊し方は[カオスモード](/docs/dev/chaos)で決められます。`X-Senri-Chaos: status=503` を付けたリクエストを続けて送ると、ルートが止まり、やめると、しばらくして戻ります。動くデモが [`examples/bun/self-heal.ts`](https://github.com/Senrijs/Senri/blob/main/examples/bun/self-heal.ts) にあります。

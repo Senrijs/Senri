@@ -9,6 +9,7 @@
     "context-storage",
     "otel",
     "metrics",
+    "self-heal",
     "performance"
   ]
 }

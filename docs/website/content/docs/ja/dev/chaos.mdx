@@ -1,0 +1,120 @@
+---
+title: "カオスモード"
+description: "@senrijs/senri/chaos で、わざと遅くしたり壊したりして、本番で起きる前に備える"
+---
+
+リクエストをわざと遅くしたり、エラーにしたりして、アプリとクライアントがどう振る舞うかを、本番で起きる前に確かめます。
+
+```ts twoslash
+import { createApp } from "@senrijs/senri";
+import { chaos } from "@senrijs/senri/chaos";
+
+const app = createApp();
+app.use(chaos({
+    enabled: true,
+    seed: 42,
+    latency: { rate: 0.1, ms: [200, 2000] },    // 10% を 0.2〜2 秒遅らせる
+    errors: { rate: 0.05, status: [500, 503] }, // 5% を 500 か 503 にする
+    throws: { rate: 0.02 },                     // 2% で例外を投げる
+}));
+```
+
+## 動く条件
+
+動くのは `enabled: true` のときだけです。環境変数の `"true"` のような文字列では動きません。 {/* verify: enabled */}
+
+```ts
+app.use(chaos({
+    enabled: process.env.CHAOS === "1", // 頼んだときだけ動かす
+    errors: { rate: 0.05, status: 503 },
+}));
+```
+
+本番には出ません。
+
+- `enabled: true` で `NODE_ENV=production` なら、起動時に例外を投げます。`NODE_ENV` を読めないとき(`--allow-env=NODE_ENV` のない Deno)も同じです {/* verify: production */}
+- Cloudflare Workers とブラウザは `NODE_ENV` を読めないので、動きます。そのとき、確かめられないことを警告します
+- 動いている間は、起動時に、何をするかと種(seed)を警告で出します
+
+## 壊すリクエストの選び方
+
+`rate`(0〜1)の確率で、ランダムに選びます。
+
+- `seed` を渡すと、同じ順番で届いたリクエストは、同じように壊れます。省くと毎回ちがう種になり、起動時の警告に出ます。その種を渡せば、同じ壊れ方を繰り返せます
+- `chaos()` は、そのあとに続くミドルウェアとハンドラーより先に動きます。エラーの status や例外になったリクエストは、ハンドラーまで届きません
+- エラーの status は `HttpError`(`ProblemError`)、例外はふつうの `Error` です。どちらも本物と同じように `app.onError` に行くので、応答にはアプリのエラーの形が出ます(`problemDetails()` なら Problem Details)
+
+### 1 回だけ狙って壊す
+
+`X-Senri-Chaos` ヘッダーを付けたリクエストは、確率を無視して、ヘッダーのとおりに壊れます。テストやデモで、同じ壊れ方を確実に起こしたいときに使います。 {/* verify: header */}
+
+```sh
+curl -H "X-Senri-Chaos: status=503" http://localhost:3927/
+curl -H "X-Senri-Chaos: latency=500, status=503" http://localhost:3927/
+```
+
+| 書き方 | すること |
+| --- | --- |
+| `latency=2000` | 2000 ミリ秒遅らせる |
+| `status=503` | その status にする |
+| `throw` | 例外を投げる |
+| `none` | 壊さない |
+
+カンマで区切って、いくつか並べられます。読めないヘッダーは 400 で返します。
+
+## 何が起きたか見る
+
+- 壊したリクエストごとに、1 行を出します(`log` で出し先を変えられます。既定は `console.warn`)
+- `/_senri` ダッシュボードの[タイムライン](/docs/dev/timeline)にも出ます
+
+## 型には入りません
+
+カオスが返す status は、開発中にだけ起きるので、型付きクライアントにも OpenAPI にも入りません。
+
+## fetch を壊す
+
+`createChaos()` は、`chaos()` と同じミドルウェアに加えて、わざと壊れる `fetch` を作ります。データベースや外の API が遅いとき・落ちたときに、アプリがどうなるかを確かめます。
+
+```ts twoslash
+import { createApp } from "@senrijs/senri";
+import { createChaos } from "@senrijs/senri/chaos";
+
+const { chaos, fetch: chaosFetch } = createChaos({
+    enabled: true,
+    fetch: [
+        { match: "api.example.com", latency: { rate: 0.2, ms: [500, 3000] }, fails: { rate: 0.05 } },
+        { match: /\.internal$/, errors: { rate: 0.1, status: 503 }, cuts: { rate: 0.05 } },
+    ],
+});
+
+const app = createApp();
+app.use(chaos);
+
+// 壊したいクライアントにだけ、この fetch を渡します
+const res = await chaosFetch("https://api.example.com/users");
+```
+
+`globalThis.fetch` は差し替えません。 {/* verify: fetch-global */} 差し替えると、ほかのライブラリまで壊れるので、壊したいクライアントにだけ、返ってきた `fetch` を渡してください。
+
+`fetch` が 1 回の呼び出しにすることは、次の 4 つです。
+
+| 設定 | すること |
+| --- | --- |
+| `latency` | 送る前に待つ。待っている間に中断されたら、中断の理由で reject する |
+| `errors` | 送らずに、その status で答える。応答に `X-Senri-Chaos: injected` が付く |
+| `fails` | 送らずに、つながらなかったときの `fetch` と同じ `TypeError` で reject する |
+| `cuts` | 送って、応答の本文を途中で `TypeError` にする |
+
+- `fetch` に配列で渡したルールは、ホスト名(`"api.example.com"`・ポート付きも可)・正規表現・関数で当てます。最初に当たったルールを使い、どれにも当たらない呼び出しは壊しません
+- `X-Senri-Chaos` ヘッダーで、1 回の呼び出しだけを狙えます(`latency=2000`・`status=503`・`fail`・`cut`・`cut=100`・`none`)
+- **このヘッダーは、カオスが無効でも、送る前に必ず外します。** 外に出ることはありません
+- 同じ種なら、同じように壊れます。リクエストと `fetch` は、種から別々の列を使うので、`fetch` の確率を変えても、リクエストの壊れ方は変わりません
+- 壊した呼び出しは、メソッド・ホスト・パス(クエリは除く)の 1 行を出します。どのリクエストの中の呼び出しかは分からないので、タイムラインには出ません
+
+## オプション
+
+<AutoTypeTable path="../../src/chaos-core.ts" name="ChaosOptions" />
+
+`createChaos()` には、これに `fetch` と `baseFetch` が足せます。
+
+<AutoTypeTable path="../../src/chaos-fetch.ts" name="CreateChaosOptions" />

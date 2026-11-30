@@ -16,6 +16,8 @@
     "openapi",
     "otel",
     "metrics",
+    "chaos",
+    "self-heal",
     "node",
     "serve",
     "static",

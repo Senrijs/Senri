@@ -1,0 +1,41 @@
+---
+title: "/chaos"
+description: "@senrijs/senri/chaos。わざと遅くしたり壊したりする"
+---
+
+開発中に、リクエストと `fetch` をわざと遅くしたり、壊したりします。使い方は[カオスモード](/docs/dev/chaos)にあります。
+
+```ts
+import { ... } from "@senrijs/senri/chaos";
+```
+
+## 関数とクラス
+
+| 名前 | すること |
+| --- | --- |
+| [`chaos(options)`](/docs/dev/chaos) | リクエストを、遅くする・エラーの status にする・例外にするミドルウェア |
+| [`createChaos(options)`](/docs/dev/chaos) | `chaos()` と同じミドルウェアに加えて、壊れる `fetch` を作る |
+
+## 型
+
+### ChaosOptions
+
+<AutoTypeTable path="../../src/chaos-core.ts" name="ChaosOptions" />
+
+### CreateChaosOptions
+
+<AutoTypeTable path="../../src/chaos-fetch.ts" name="CreateChaosOptions" />
+
+### FetchChaos
+
+<AutoTypeTable path="../../src/chaos-fetch.ts" name="FetchChaos" />
+
+### FetchChaosRule
+
+<AutoTypeTable path="../../src/chaos-fetch.ts" name="FetchChaosRule" />
+
+### Chaos
+
+<AutoTypeTable path="../../src/chaos.ts" name="Chaos" />
+
+ソース: [`src/chaos.ts`](https://github.com/Senrijs/Senri/blob/main/src/chaos.ts)

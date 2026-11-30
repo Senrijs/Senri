@@ -1,0 +1,120 @@
+---
+title: "Chaos mode"
+description: "Slow down and break things on purpose with @senrijs/senri/chaos, so you are ready before it happens in production"
+---
+
+Delay requests and answer them with errors on purpose, to see how your app and its clients behave before it happens in production.
+
+```ts twoslash
+import { createApp } from "@senrijs/senri";
+import { chaos } from "@senrijs/senri/chaos";
+
+const app = createApp();
+app.use(chaos({
+    enabled: true,
+    seed: 42,
+    latency: { rate: 0.1, ms: [200, 2000] },    // delay 10% by 0.2 to 2 seconds
+    errors: { rate: 0.05, status: [500, 503] }, // answer 5% with 500 or 503
+    throws: { rate: 0.02 },                     // throw an exception in 2%
+}));
+```
+
+## When it runs
+
+It runs only when `enabled` is `true`. A string such as the environment variable `"true"` does not turn it on.
+
+```ts
+app.use(chaos({
+    enabled: process.env.CHAOS === "1", // only when you ask for it
+    errors: { rate: 0.05, status: 503 },
+}));
+```
+
+It never runs in production.
+
+- With `enabled: true` and `NODE_ENV=production`, it throws at startup. The same goes when `NODE_ENV` cannot be read (Deno without `--allow-env=NODE_ENV`)
+- On Cloudflare Workers and in the browser, `NODE_ENV` cannot be read, so it runs, and warns that it cannot check
+- While it runs, it prints a warning at startup with what it will do and the seed
+
+## Choosing which requests to break
+
+At random, by `rate` (0 to 1).
+
+- With `seed`, requests that arrive in the same order are broken the same way. Without it, a different seed is used each time and printed in the startup warning. Pass that seed to repeat the same run
+- `chaos()` runs before the middleware and handlers that follow it. A request that gets an error status or an exception does not reach the handler
+- An error status is an `HttpError` (a `ProblemError`), and an exception is a plain `Error`. Both go to `app.onError` like real ones, so the response has your app's error format (Problem Details with `problemDetails()`)
+
+### Breaking one request exactly
+
+A request with the `X-Senri-Chaos` header is broken as the header says, ignoring the rates. Use it in tests and demos to make the same failure happen every time.
+
+```sh
+curl -H "X-Senri-Chaos: status=503" http://localhost:3927/
+curl -H "X-Senri-Chaos: latency=500, status=503" http://localhost:3927/
+```
+
+| Written as | What it does |
+| --- | --- |
+| `latency=2000` | Delays by 2000 milliseconds |
+| `status=503` | Answers with that status |
+| `throw` | Throws an exception |
+| `none` | Leaves the request alone |
+
+Separate several with commas. A header that cannot be read is answered with 400.
+
+## Seeing what happened
+
+- One line per broken request (set where it goes with `log`; the default is `console.warn`)
+- The `/_senri` dashboard's [timeline](/en/docs/dev/timeline) shows it too
+
+## Not in the types
+
+The statuses chaos returns happen only in development, so the typed client and OpenAPI do not include them.
+
+## Breaking fetch
+
+`createChaos()` makes the same middleware as `chaos()`, and also a `fetch` that breaks on purpose. Use it to see how your app behaves when a database or an outside API is slow or down.
+
+```ts twoslash
+import { createApp } from "@senrijs/senri";
+import { createChaos } from "@senrijs/senri/chaos";
+
+const { chaos, fetch: chaosFetch } = createChaos({
+    enabled: true,
+    fetch: [
+        { match: "api.example.com", latency: { rate: 0.2, ms: [500, 3000] }, fails: { rate: 0.05 } },
+        { match: /\.internal$/, errors: { rate: 0.1, status: 503 }, cuts: { rate: 0.05 } },
+    ],
+});
+
+const app = createApp();
+app.use(chaos);
+
+// Pass this fetch only to the client you want to break
+const res = await chaosFetch("https://api.example.com/users");
+```
+
+`globalThis.fetch` is never replaced. Replacing it would break other libraries too, so pass the returned `fetch` only to the clients you want to break.
+
+What `fetch` does to a call is one of these four.
+
+| Setting | What it does |
+| --- | --- |
+| `latency` | Waits before sending. An abort while waiting rejects with the abort reason |
+| `errors` | Answers with the status without sending. The response has `X-Senri-Chaos: injected` |
+| `fails` | Rejects with a `TypeError` without sending, as `fetch` does when it cannot connect |
+| `cuts` | Sends, and makes the response body stream error with a `TypeError` partway |
+
+- Rules given to `fetch` as an array match by host name (`"api.example.com"`, with the port if you like), regular expression or function. The first matching rule is used, and a call that matches no rule is left alone
+- The `X-Senri-Chaos` header can break one call exactly (`latency=2000`, `status=503`, `fail`, `cut`, `cut=100` or `none`)
+- **The header is always removed before the call is sent, even when chaos is off,** so it never goes out
+- The same seed breaks calls the same way again. Requests and `fetch` use separate sequences of the seed, so changing a rate of `fetch` does not change how requests are broken
+- Each broken call is logged in one line with the method, host and path (not the query). `fetch` does not know which request it is called in, so the calls are not in the timeline
+
+## Options
+
+<AutoTypeTable path="../../src/chaos-core.ts" name="ChaosOptions" />
+
+`createChaos()` adds `fetch` and `baseFetch` to these.
+
+<AutoTypeTable path="../../src/chaos-fetch.ts" name="CreateChaosOptions" />

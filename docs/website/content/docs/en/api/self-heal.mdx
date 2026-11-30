@@ -1,0 +1,28 @@
+---
+title: "/self-heal"
+description: "@senrijs/senri/self-heal: pause only the routes that keep failing, and resume them by themselves"
+---
+
+Pauses only the routes that keep failing, and resumes them by themselves. How to use it is in [Self-healing](/en/docs/production/self-heal).
+
+```ts
+import { ... } from "@senrijs/senri/self-heal";
+```
+
+## Functions and classes
+
+| Name | What it does |
+| --- | --- |
+| [`selfHeal(options?)`](/en/docs/production/self-heal) | Middleware that pauses a route that keeps failing, and resumes it |
+
+## Types
+
+### SelfHealOptions
+
+<AutoTypeTable path="../../src/self-heal.ts" name="SelfHealOptions" />
+
+### Duration
+
+Milliseconds as a number, or a string such as `"500ms"`, `"2s"` or `"1m"`.
+
+Source: [`src/self-heal.ts`](https://github.com/Senrijs/Senri/blob/main/src/self-heal.ts)

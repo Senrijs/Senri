@@ -1,0 +1,28 @@
+---
+title: "/self-heal"
+description: "@senrijs/senri/self-heal。失敗が続いたルートだけを止めて、自動で戻す"
+---
+
+失敗が続いたルートだけを一時的に止めて、自動で戻します。使い方は[セルフヒール](/docs/production/self-heal)にあります。
+
+```ts
+import { ... } from "@senrijs/senri/self-heal";
+```
+
+## 関数とクラス
+
+| 名前 | すること |
+| --- | --- |
+| [`selfHeal(options?)`](/docs/production/self-heal) | 失敗が続いたルートを止めて、戻すミドルウェア |
+
+## 型
+
+### SelfHealOptions
+
+<AutoTypeTable path="../../src/self-heal.ts" name="SelfHealOptions" />
+
+### Duration
+
+ミリ秒の数か、`"500ms"`・`"2s"`・`"1m"` のような文字列です。
+
+ソース: [`src/self-heal.ts`](https://github.com/Senrijs/Senri/blob/main/src/self-heal.ts)

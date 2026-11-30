@@ -5,6 +5,7 @@
     "error-pages",
     "dashboard",
     "timeline",
-    "server-timing"
+    "server-timing",
+    "chaos"
   ]
 }

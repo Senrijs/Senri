@@ -7,6 +7,9 @@ import { metrics, metricsHandler, resetMetrics } from "../../src/metrics.ts";
 import { contextStorage, getContext, tryGetContext } from "../../adapters/context-storage/index.ts";
 import { serve } from "../../adapters/serve/index.ts";
 import { setDraining } from "../../src/health.ts";
+import { chaos, createChaos } from "../../src/chaos.ts";
+import { selfHeal } from "../../src/self-heal.ts";
+import { clearHealSources } from "../../src/self-heal-state.ts";
 import { claim, ipInfo, quiet, req } from "./claim.ts";
 
 // ---------- production/serve ----------
@@ -165,3 +168,88 @@ claim("production/metrics#names", "route はパターン、ルートがなけれ
         expect(() => devtools({ lang: "fr" as never })).toThrow(TypeError);
     });
 }
+
+// ---------- dev/chaos ----------
+claim("dev/chaos#enabled", "enabled: true のときだけ動く。文字列の \"true\" では動かない", async () => {
+    const app = createApp();
+    app.use(chaos({ enabled: "true" as unknown as boolean, errors: { rate: 1, status: 503 } }));
+    app.get("/", () => "ok");
+    expect((await req(app, "GET", "/")).status).toBe(200);
+    const on = createApp();
+    await quiet(async () => on.use(chaos({ enabled: true, errors: { rate: 1, status: 503 }, log: () => {} })));
+    on.get("/", () => "ok");
+    expect((await quiet(() => req(on, "GET", "/"))).status).toBe(503);
+});
+claim("dev/chaos#production", "NODE_ENV=production で enabled: true なら、起動時に例外を投げる", () => {
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+        expect(() => chaos({ enabled: true, log: () => {} })).toThrow("NODE_ENV is production");
+    } finally {
+        if (before === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = before;
+    }
+});
+claim("dev/chaos#header", "X-Senri-Chaos ヘッダーのリクエストは、確率を無視してヘッダーのとおりに壊れる", async () => {
+    const app = createApp();
+    await quiet(async () => app.use(chaos({ enabled: true, seed: 1, log: () => {} })));
+    app.get("/", () => "ok");
+    expect((await quiet(() => req(app, "GET", "/"))).status).toBe(200);
+    expect((await quiet(() => req(app, "GET", "/", { headers: { "X-Senri-Chaos": "status=503" } }))).status).toBe(503);
+    expect((await quiet(() => req(app, "GET", "/", { headers: { "X-Senri-Chaos": "latency=1, status=502" } }))).status).toBe(502);
+    expect((await quiet(() => req(app, "GET", "/", { headers: { "X-Senri-Chaos": "nonsense" } }))).status).toBe(400);
+});
+claim("dev/chaos#fetch-global", "createChaos() は globalThis.fetch を差し替えない。返ってきた fetch だけが壊れる", async () => {
+    const before = globalThis.fetch;
+    const { fetch: chaosFetch } = await quiet(async () => createChaos({ enabled: true, log: () => {} }));
+    expect(globalThis.fetch).toBe(before);
+    const res = await quiet(() => chaosFetch("http://api.example.com/", { headers: { "X-Senri-Chaos": "status=503" } }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("x-senri-chaos")).toBe("injected");
+});
+
+// ---------- production/self-heal ----------
+const healApp = () => {
+    const app = createApp();
+    app.use(selfHeal({ minRequests: 3, cooldown: "60ms", log: () => {} }));
+    app.get("/flaky", (_, c) => {
+        if (c.req.headers.has("x-fail")) throw new Error("boom");
+        return "ok";
+    });
+    app.get("/steady", () => "ok");
+    return app;
+};
+const fail = (app: ReturnType<typeof healApp>) => quiet(() => req(app, "GET", "/flaky", { headers: { "x-fail": "1" } }));
+claim("production/self-heal#pause", "失敗が続いたルートだけを止める。ほかのルートは動き続ける", async () => {
+    try {
+        const app = healApp();
+        for (let i = 0; i < 3; i++) expect((await fail(app)).status).toBe(500);
+        expect((await req(app, "GET", "/flaky")).status).toBe(503);
+        expect((await req(app, "GET", "/steady")).status).toBe(200);
+    } finally {
+        clearHealSources();
+    }
+});
+claim("production/self-heal#retry-after", "止めている間は 503 に Retry-After を付ける", async () => {
+    try {
+        const app = healApp();
+        for (let i = 0; i < 3; i++) await fail(app);
+        const res = await req(app, "GET", "/flaky");
+        expect(res.status).toBe(503);
+        expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+    } finally {
+        clearHealSources();
+    }
+});
+claim("production/self-heal#resume", "cooldown のあと 1 件を通し、成功したら戻す", async () => {
+    try {
+        const app = healApp();
+        for (let i = 0; i < 3; i++) await fail(app);
+        expect((await req(app, "GET", "/flaky")).status).toBe(503);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect((await req(app, "GET", "/flaky")).status).toBe(200);
+        expect((await req(app, "GET", "/flaky")).status).toBe(200);
+    } finally {
+        clearHealSources();
+    }
+});
