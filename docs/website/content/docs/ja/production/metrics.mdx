@@ -33,7 +33,7 @@ app.get("/metrics", metricsHandler());                           // Prometheus �
 - 複数のプロセスで動かすと、それぞれのプロセスの数になります。Prometheus で足し合わせます
 - Cloudflare Workers では isolate ごとに別々になるので、全体の数にはなりません
 
-今は HTTP のメトリクスだけです。自分のカウンターなどを足す仕組みはありません。
+メトリクスは HTTP のものと、[`selfHeal()`](/docs/production/self-heal) を使っているときの `senri_self_heal_*` だけです。自分のカウンターなどを足す仕組みはありません。
 
 ## オプション
 

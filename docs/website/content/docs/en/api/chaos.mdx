@@ -1,0 +1,41 @@
+---
+title: "/chaos"
+description: "@senrijs/senri/chaos: slow down and break things on purpose"
+---
+
+Slows down and breaks requests and `fetch` on purpose, in development. How to use it is in [Chaos mode](/en/docs/dev/chaos).
+
+```ts
+import { ... } from "@senrijs/senri/chaos";
+```
+
+## Functions and classes
+
+| Name | What it does |
+| --- | --- |
+| [`chaos(options)`](/en/docs/dev/chaos) | Middleware that delays requests, answers them with an error status, or throws |
+| [`createChaos(options)`](/en/docs/dev/chaos) | The same middleware as `chaos()`, and a `fetch` that breaks on purpose |
+
+## Types
+
+### ChaosOptions
+
+<AutoTypeTable path="../../src/chaos-core.ts" name="ChaosOptions" />
+
+### CreateChaosOptions
+
+<AutoTypeTable path="../../src/chaos-fetch.ts" name="CreateChaosOptions" />
+
+### FetchChaos
+
+<AutoTypeTable path="../../src/chaos-fetch.ts" name="FetchChaos" />
+
+### FetchChaosRule
+
+<AutoTypeTable path="../../src/chaos-fetch.ts" name="FetchChaosRule" />
+
+### Chaos
+
+<AutoTypeTable path="../../src/chaos.ts" name="Chaos" />
+
+Source: [`src/chaos.ts`](https://github.com/Senrijs/Senri/blob/main/src/chaos.ts)
